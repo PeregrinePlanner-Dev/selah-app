@@ -39,7 +39,10 @@ from anthropic import Anthropic
 # figure that can multiply. See Procfile's timeout bump (60s->90s) for the
 # other half of this fix -- real margin for two chained calls (Sonnet +
 # Haiku) plus processing overhead within one request.
-client = Anthropic(timeout=50.0, max_retries=0)
+# Raised 50s -> 65s on 2026-12-16: a full-length answer (max_tokens=2048) takes
+# about 45-50s at the speed seen that day. 65s still leaves room under the 90s
+# worker limit, which now really applies (see gunicorn.conf.py).
+client = Anthropic(timeout=65.0, max_retries=0)
 
 # Shared request-budget constants, added 2026-08-01 after PYTHON-7/8/9
 # recurred a THIRD time (still inside the Haiku follow-up call) even with
@@ -47,7 +50,7 @@ client = Anthropic(timeout=50.0, max_retries=0)
 # case without ever measuring real elapsed time, so they couldn't account
 # for variance elsewhere in the request (Supabase reads, a main reply that
 # legitimately runs close to its own ceiling, etc.). WORKER_TIMEOUT_SECONDS
-# must be kept in sync with the Procfile's --timeout by hand -- there's no
+# must be kept in sync with gunicorn.conf.py's timeout by hand -- there's no
 # clean way to read gunicorn's own CLI flag from inside the app process.
 # HAIKU_SAFE_MARGIN_SECONDS is the minimum time left required before even
 # attempting the (non-critical, already-optional) Haiku follow-up call --
@@ -1043,6 +1046,14 @@ _TRANSLATION_VERSIONS = ("NASB", "ESV", "KJV")
 _MODEL_TRANSLATION_VERSIONS = ("NASB", "ESV")
 
 
+def _match_labeled_line(label: str, raw: str) -> str:
+    """Finds a "LABEL: text" line in model output, allowing for markdown bold
+    around the label ("**NASB:** text"), which the old exact match read as
+    blank. Returns "" if the label isn't there."""
+    m = re.search(rf'^[*#\s]*{label}[*\s]*:[*\s]*(.+)$', raw, re.MULTILINE)
+    return m.group(1).strip().rstrip("*").strip() if m else ""
+
+
 def parse_translation_comparison(raw: str) -> dict:
     """Extracts the three translation lines and the closing NOTE from raw
     model output. Used only by the fallback path now (see
@@ -1051,12 +1062,11 @@ def parse_translation_comparison(raw: str) -> dict:
     not three (2026-07-28: was three/four before NIV was dropped)."""
     translations = []
     for version in _TRANSLATION_VERSIONS:
-        m = re.search(rf'^{version}:\s*(.+)$', raw, re.MULTILINE)
         translations.append({
             "version": version,
-            "text": m.group(1).strip() if m else "",
+            "text": _match_labeled_line(version, raw),
         })
-    note_m = re.search(r'NOTE:\s*(.+)', raw, re.DOTALL)
+    note_m = re.search(r'NOTE[*\s]*:[*\s]*(.+)', raw, re.DOTALL)
     note = note_m.group(1).strip() if note_m else ""
     return {"translations": translations, "note": note}
 
@@ -1069,12 +1079,11 @@ def parse_translation_comparison_model(raw: str) -> dict:
     2026-07-27."""
     translations = []
     for version in _MODEL_TRANSLATION_VERSIONS:
-        m = re.search(rf'^{version}:\s*(.+)$', raw, re.MULTILINE)
         translations.append({
             "version": version,
-            "text": m.group(1).strip() if m else "",
+            "text": _match_labeled_line(version, raw),
         })
-    note_m = re.search(r'NOTE:\s*(.+)', raw, re.DOTALL)
+    note_m = re.search(r'NOTE[*\s]*:[*\s]*(.+)', raw, re.DOTALL)
     note = note_m.group(1).strip() if note_m else ""
     return {"translations": translations, "note": note}
 
@@ -1173,5 +1182,15 @@ def generate_translation_comparison(reference: str) -> dict:
     )
     raw = response.content[0].text.strip()
     result = parse_translation_comparison(raw)
+    if not any(t["text"] for t in result["translations"]):
+        # Never return a blank panel. Happened 2026-12-16 with a source label
+        # that had no verse number ("Romans 12 (translation unspecified)").
+        result = {
+            "translations": [
+                {"version": v, "text": "(reference not recognized)"}
+                for v in _TRANSLATION_VERSIONS
+            ],
+            "note": "This doesn't match a recognizable Bible reference -- please check the citation.",
+        }
     result["original"] = original
     return result

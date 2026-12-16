@@ -656,6 +656,14 @@ function addSources(sources) {
   sources.forEach(s => addSource(s));
 }
 
+// Compare Translations needs an actual verse ("Romans 12:2", "Jude 3"). A whole
+// chapter or book ("Romans 12", "Proverbs") has no single passage to compare,
+// so those sources don't get the button. Added 2026-12-16.
+function hasVerse(label) {
+  return /\d+\s*:\s*\d+/.test(label)
+    || /^\s*(obadiah|philemon|2 john|3 john|jude)\s+\d+/i.test(label);
+}
+
 function renderSources() {
   const el = document.getElementById("source-body");
   if (sourceItems.length === 0) {
@@ -667,7 +675,7 @@ function renderSources() {
       <div class="source-type ${s.type}">${s.type === "scripture" ? "Scripture" : "Theologian"}</div>
       <div class="source-ref">${esc(s.label)}</div>
       <div class="source-text ${s.type}">${esc(s.content)}</div>
-      ${s.type === "scripture" ? `<button class="compare-link" data-ref="${escAttr(s.label)}" onclick="openTranslationCompare(this.dataset.ref)">Compare Translations →</button>` : ""}
+      ${s.type === "scripture" && hasVerse(s.label) ? `<button class="compare-link" data-ref="${escAttr(s.label)}" onclick="openTranslationCompare(this.dataset.ref)">Compare Translations →</button>` : ""}
     </div>
   `).join("");
 }
